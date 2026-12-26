@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 750" role="img" aria-label="StudBot: ask a question, get an answer from your documents, then practise with quizzes, flashcards and a study plan">
+<defs><linearGradient id="b" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0b1220"/><stop offset=".6" stop-color="#10273d"/><stop offset="1" stop-color="#14506a"/></linearGradient><pattern id="p" width="30" height="30" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.2" fill="#9fd3de" fill-opacity=".16"/></pattern></defs>
+<rect width="1200" height="750" rx="18" fill="url(#b)"/><rect width="1200" height="750" rx="18" fill="url(#p)"/>
+<g font-family="'Segoe UI',Helvetica,Arial,sans-serif">
+<text x="70" y="105" font-size="54" fill="#fff" font-weight="700">StudBot</text>
+<text x="70" y="150" font-size="28" fill="#c5dbe6" >Ask, understand, then practise</text>
+<rect x="470" y="195" width="660" height="85" rx="24" fill="#7fd6df" />
+<text x="505" y="249" font-size="30" fill="#0b1220" font-weight="600">Explain photosynthesis from my notes</text>
+<rect x="70" y="305" width="760" height="125" rx="24" fill="#fff" fill-opacity=".1"/>
+<text x="105" y="357" font-size="30" fill="#fff" >Answers use your own documents</text>
+<text x="105" y="400" font-size="26" fill="#ffb454" >and name the passage and page</text>
+<rect x="70" y="475" width="340" height="145" rx="20" fill="#fff" fill-opacity=".06" stroke="#7fd6df" stroke-opacity=".5"/>
+<text x="100" y="540" font-size="34" fill="#fff" font-weight="700">Quizzes</text>
+<text x="100" y="584" font-size="26" fill="#c5dbe6" >with explanations</text>
+<rect x="430" y="475" width="340" height="145" rx="20" fill="#fff" fill-opacity=".06" stroke="#7fd6df" stroke-opacity=".5"/>
+<text x="460" y="540" font-size="34" fill="#fff" font-weight="700">Flashcards</text>
+<text x="460" y="584" font-size="26" fill="#c5dbe6" >return when due</text>
+<rect x="790" y="475" width="340" height="145" rx="20" fill="#fff" fill-opacity=".06" stroke="#7fd6df" stroke-opacity=".5"/>
+<text x="820" y="540" font-size="34" fill="#fff" font-weight="700">Study planner</text>
+<text x="820" y="584" font-size="26" fill="#c5dbe6" >up to the exam day</text>
+<text x="70" y="690" font-size="26" fill="#7fd6df" >PDF, Word and text files  ·  Answers in 15 languages  ·  Voice</text>
+</g>
+</svg>
