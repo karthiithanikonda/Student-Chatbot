@@ -170,6 +170,7 @@ export async function chatView(id) {
           refreshHistory().then(() => alive && markActive());
           if (event.learned.length) toast(`I'll remember: ${event.learned.join("; ")}`);
         } else if (event.type === "sources") message.sources = event.sources;
+        else if (event.type === "notice") toast(event.message);
         else if (event.type === "delta") {
           message.content += event.text;
           timer ??= setTimeout(paint, 70);

@@ -214,7 +214,10 @@ async def chat(data: ChatIn, user: CurrentUser, db: DB):
                          profile=profile)  # fmt: skip
             calculation = assistant.calculate(question)
             if data.look_up and not fixed_reply:
-                sources = sources + await search_wikipedia(question)
+                found = await search_wikipedia(question)
+                sources = sources + found
+                if not found:
+                    yield _event("notice", message="Nothing came back from Wikipedia, so this answer does not use it.")
             if sources:
                 yield _event("sources", sources=[{**source, "text": source["text"][:700]} for source in sources])
 

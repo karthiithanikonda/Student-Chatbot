@@ -13,6 +13,7 @@ from docx import Document as WordDocument
 from pypdf import PdfReader
 from sqlalchemy.orm import Session
 
+from .config import CONTACT
 from .db import Chunk, Document
 
 log = logging.getLogger("studbot.knowledge")
@@ -246,8 +247,9 @@ async def search_wikipedia(query: str, limit: int = 3) -> list[dict]:
         "prop": "extracts|info", "exintro": "1", "explaintext": "1", "exchars": "1200", "exlimit": "max",
         "inprop": "url",
     }  # fmt: skip
+    agent = f"StudBot/1.0 ({CONTACT or 'study assistant'}) httpx/{httpx.__version__}"
     try:
-        async with httpx.AsyncClient(timeout=8, headers={"User-Agent": "StudBot/1.0 (study assistant)"}) as client:
+        async with httpx.AsyncClient(timeout=8, headers={"User-Agent": agent}) as client:
             response = await client.get("https://en.wikipedia.org/w/api.php", params=params)
             response.raise_for_status()
             pages = response.json().get("query", {}).get("pages", [])

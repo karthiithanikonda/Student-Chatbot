@@ -32,6 +32,9 @@ COOKIE_SECURE = os.getenv("COOKIE_SECURE", "0") == "1"
 SESSION_DAYS = 30
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB") or 15) * 1024 * 1024
 
+# Wikipedia refuses programs that do not say how to reach the person who runs them.
+CONTACT = os.getenv("CONTACT", "")
+
 
 def _secret_key() -> str:
     """The key that encrypts the stored AI key. Kept outside the database."""

@@ -152,6 +152,15 @@ def test_answers_use_the_right_document_passage(student, with_ai):
     assert chat["messages"][0]["content"] == "What does the mitochondrion do?"
 
 
+def test_failed_wikipedia_lookup_is_reported(student, with_ai, monkeypatch):
+    async def nothing(_query):
+        return []
+
+    monkeypatch.setattr("app.routers.chat.search_wikipedia", nothing)
+    events = ask(student, "gravity", look_up=True)
+    assert "notice" in [event["type"] for event in events] and events[-1]["type"] == "done"
+
+
 def test_wikipedia_lookup_is_cited(student, with_ai, monkeypatch):
     async def found(_query):
         return [

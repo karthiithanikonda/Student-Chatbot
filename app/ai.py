@@ -9,7 +9,7 @@ import logging
 import os
 import re
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
 from typing import TypeVar
 
@@ -44,7 +44,7 @@ PROVIDERS = {
         True,
         "https://aistudio.google.com/apikey",
         60_000,
-        ("gemini-4-hydrogen", "gemini-3.6-flash", "gemini-3.5-flash-lite"),
+        ("gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"),
     ),
     "openai": Provider(
         "OpenAI", "https://api.openai.com/v1", "gpt-5.6", True, "https://platform.openai.com/api-keys", 60_000
@@ -118,13 +118,22 @@ BUSY_SECONDS = 120
 _busy_until: dict[str, float] = {}
 
 
-def _attempts(config: AIConfig, patience: float) -> list[tuple[str, dict]]:
-    """The models to ask in order, each with its client settings. Models that were busy a moment ago are left out."""
+def _attempts(config: AIConfig, patience: float) -> Iterator[tuple[str, dict]]:
+    """The models to ask in order, each with its client settings. Models that were busy a moment ago come last.
+
+    Overloads often last only seconds, so there is a second round when the first one failed quickly.
+    """
     models = list(dict.fromkeys((config.model, *PROVIDERS[config.provider].backups)))
     if len(models) == 1:
-        return [(config.model, {})]
-    free = [model for model in models if _busy_until.get(model, 0) < time.monotonic()] or models
-    return [(model, {"timeout": patience, "retries": 0}) for model in free]
+        yield config.model, {}
+        return
+    start = time.monotonic()
+    models.sort(key=lambda model: _busy_until.get(model, 0) > start)
+    for model in models:
+        yield model, {"timeout": patience, "retries": 0}
+    for model in models:
+        if time.monotonic() - start < patience:
+            yield model, {"timeout": patience, "retries": 0}
 
 
 def _try_next(config: AIConfig, model: str, error: Exception) -> bool:

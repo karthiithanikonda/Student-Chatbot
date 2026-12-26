@@ -10,7 +10,7 @@ backend, a database, user accounts and an administration page.
 | **AI chat** | Streamed answers with formulas, tables and code. Five ways to help: any subject, hints only, exam answers, coding, friendly chat |
 | **Photo questions** | Take or paste a photo of a question. Needs an AI model that reads pictures |
 | **Your documents** | Upload PDF, Word, text or code files. Answers cite the passage and page |
-| **Look up** | Adds matching Wikipedia articles to the question, with links |
+| **Look up** | Adds matching Wikipedia articles to the question, with links. Set `CONTACT` in `.env` first, because Wikipedia can refuse apps that do not say who runs them |
 | **Memory** | Remembers what students say about themselves. They can see and delete every entry |
 | **Quizzes** | Made from a topic, document, note or answer, with explanations. Mistakes become flashcards |
 | **Flashcards** | Spaced repetition (SM-2): each card returns when it is due |
