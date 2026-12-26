@@ -40,7 +40,7 @@ def clean():
     security.login_limiter.hits.clear()
     security.signup_limiter.hits.clear()
     fake_ai.requests.clear()
-    fake_ai.behaviour.update(broken_json=0, busy=())
+    fake_ai.behaviour.update(broken_json=0, busy=(), silent=())
     ai._busy_until.clear()
 
 

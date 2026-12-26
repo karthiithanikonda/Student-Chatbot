@@ -9,7 +9,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 requests: list[dict] = []
-behaviour = {"broken_json": 0, "busy": ()}  # "busy": models that answer 503, as Google does under load
+behaviour = {"broken_json": 0, "busy": (), "silent": ()}  # "busy": models that answer 503, as Google does under load
 
 
 def answer_for(prompt: str) -> str:
@@ -60,6 +60,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(401, {"error": {"message": "bad key"}})
         if data["model"] in behaviour["busy"]:
             return self.reply(503, [{"error": {"message": "This model is experiencing high demand."}}])
+        if data["model"] in behaviour["silent"]:
+            time.sleep(1)
         prompt = data["messages"][-1]["content"]
         if isinstance(prompt, list):
             prompt = prompt[1]["text"]

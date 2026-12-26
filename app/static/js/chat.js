@@ -142,6 +142,7 @@ export async function chatView(id) {
     const message = { role: "assistant", content: "", sources: [], status: "stopped", feedback: 0, id: null };
     let started = false;
     let timer = null;
+    const slow = setTimeout(() => body.querySelector(".typing")?.after(el("p.muted", {}, "The AI service is slow right now. Still trying.")), 8000);
     const paint = () => {
       timer = null;
       const follow = nearEnd();
@@ -199,6 +200,7 @@ export async function chatView(id) {
       }
     } finally {
       clearTimeout(timer);
+      clearTimeout(slow);
       controller = null;
       answer.classList.remove("live");
       const follow = nearEnd();

@@ -4,12 +4,14 @@ Gemini, OpenAI, Ollama and other compatible services share the OpenAI protocol.
 Claude uses Anthropic's own library.
 """
 
+import asyncio
 import json
 import logging
 import os
 import re
 import time
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Iterator
+from contextlib import aclosing
 from dataclasses import dataclass
 from typing import TypeVar
 
@@ -131,7 +133,7 @@ def _attempts(config: AIConfig, patience: float) -> Iterator[tuple[str, dict]]:
     models.sort(key=lambda model: _busy_until.get(model, 0) > start)
     for model in models:
         # The last one gets more time, so that a hard question is answered even when all are slow.
-        yield model, {"timeout": max(patience, 90) if model == models[-1] and patience > 20 else patience, "retries": 0}
+        yield model, {"timeout": max(patience, 60) if model == models[-1] else patience, "retries": 0}
     for model in models:
         if time.monotonic() - start < patience:
             yield model, {"timeout": patience, "retries": 0}
@@ -201,6 +203,21 @@ CLAUDE_WITH_FALLBACK = {"claude-opus-5-6", "claude-opus-5-5", "claude-opus-5", "
 SERVICE_ERRORS = (openai.OpenAIError, anthropic.AnthropicError, httpx.HTTPError)
 
 
+async def _pieces(client: openai.AsyncOpenAI, request: dict) -> AsyncIterator[str]:
+    async with await client.with_options(timeout=120).chat.completions.create(**request, stream=True) as response:
+        async for part in response:
+            if part.choices and part.choices[0].delta.content:
+                yield part.choices[0].delta.content
+
+
+async def _in_time(first: Awaitable[str], seconds: float | None) -> str:
+    """Wait for the first words only this long, so that a busy model can be replaced before anything is shown."""
+    try:
+        return await asyncio.wait_for(first, seconds)
+    except TimeoutError as error:
+        raise httpx.ReadTimeout("no answer in time") from error
+
+
 async def stream(config: AIConfig, system: str, messages: list[dict]) -> AsyncIterator[str]:
     """Yield the answer piece by piece."""
     has_image = any(message.get("image") for message in messages)
@@ -223,18 +240,18 @@ async def stream(config: AIConfig, system: str, messages: list[dict]) -> AsyncIt
                         raise AIError("The AI service declined to answer this request.")
             return
         problem = None
-        for model, settings in _attempts(config, 25):
+        for model, settings in _attempts(config, 10):
             started = False
             try:
                 async with _openai_client(config, **settings) as client:
-                    response = await client.chat.completions.create(
-                        model=model, messages=[{"role": "system", "content": system}, *messages], stream=True
-                    )
-                    async with response:
-                        async for part in response:
-                            if part.choices and part.choices[0].delta.content:
-                                started = True
-                                yield part.choices[0].delta.content
+                    request = {"model": model, "messages": [{"role": "system", "content": system}, *messages]}
+                    pieces = _pieces(client, request)
+                    async with aclosing(pieces):
+                        first = await _in_time(anext(pieces, ""), settings.get("timeout"))
+                        started = True
+                        yield first
+                        async for piece in pieces:
+                            yield piece
                 return
             except SERVICE_ERRORS as error:
                 problem = problem or error
@@ -253,7 +270,7 @@ async def complete(
     system: str,
     prompt: str,
     as_json: bool = False,
-    patience: float = 60,
+    patience: float = 30,
     used: list[str] | None = None,
 ) -> str:
     """The whole answer at once. The name of the model that gave it is added to "used"."""

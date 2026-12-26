@@ -406,6 +406,17 @@ def test_a_busy_model_is_replaced_by_a_backup(admin, ai_url):
     assert ask(admin, "hello again")[-1]["type"] == "error"
 
 
+def test_a_silent_model_is_replaced_in_time(admin, ai_url, monkeypatch):
+    main, backup, *_ = [ai.PROVIDERS["gemini"].model, *ai.PROVIDERS["gemini"].backups]
+    admin.put("/api/admin/ai", json={"provider": "gemini", "base_url": ai_url, "api_key": "k"})
+    fake_ai.requests.clear()
+    fake_ai.behaviour["silent"] = [main]
+    attempts = ai._attempts
+    monkeypatch.setattr(ai, "_attempts", lambda config, _patience: attempts(config, 0.3))
+    assert ask(admin, "hello there")[-1]["type"] == "done"
+    assert [request["model"] for request in fake_ai.requests] == [main, backup]
+
+
 def test_user_administration(admin, student):
     ravi = admin.get("/api/admin/users").json()[1]["id"]
     assert admin.patch("/api/admin/users/1", json={"is_admin": False}).status_code == 400
