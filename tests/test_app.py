@@ -354,6 +354,32 @@ def test_ai_key_is_encrypted_and_never_shown(admin, with_ai, ai_url):
     assert admin.post("/api/admin/ai/models", json=same).json() == ["fake-1"]
 
 
+def test_a_pasted_key_is_cleaned():
+    key = "AIza" + "b-_4567890" * 3 + "abcde"
+    for pasted in (key, f'"{key}"', f"my gemini key: {key}\nkeep it safe", f"\u201c{key}\u201d"):
+        assert ai.clean_key("gemini", pasted) == key
+    assert ai.clean_key("gemini", " AQ.Ab8-x_y.z ") == "AQ.Ab8-x_y.z"
+    assert ai.clean_key("openai", " 'sk-1'\n") == "sk-1"
+
+
+def test_saving_a_key_explains_problems(admin, ai_url, monkeypatch):
+    settings = {"provider": "custom", "model": "fake-1", "base_url": ai_url}
+    words = admin.put("/api/admin/ai", json={**settings, "api_key": "my key is \u201ck\u201d ok"})
+    assert words.status_code == 400 and "only the key" in words.json()["detail"]
+    refused = admin.put("/api/admin/ai", json={**settings, "api_key": "wrong"})
+    assert refused.status_code == 502 and "bad key" in refused.json()["detail"]
+    assert not admin.get("/api/admin/ai").json()["ready"]
+
+    async def busy(*_args):
+        raise ai.AIError("Busy.", 503, "overloaded")
+
+    # A good key must not be lost because the service is busy at that moment.
+    monkeypatch.setattr(ai, "complete", busy)
+    saved = admin.put("/api/admin/ai", json={**settings, "api_key": "k-secret"})
+    assert saved.status_code == 200 and "overloaded" in saved.json()["warning"]
+    assert admin.get("/api/admin/ai").json()["ready"]
+
+
 def test_user_administration(admin, student):
     ravi = admin.get("/api/admin/users").json()[1]["id"]
     assert admin.patch("/api/admin/users/1", json={"is_admin": False}).status_code == 400

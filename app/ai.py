@@ -57,6 +57,18 @@ PROVIDERS = {
 class AIError(Exception):
     """A problem with the AI service, with a message that is safe to show to students."""
 
+    def __init__(self, message: str, status: int | None = None, detail: str = ""):
+        super().__init__(message)
+        self.status = status
+        self.detail = detail  # the service's own words, for administrators only
+
+
+def clean_key(provider: str, pasted: str) -> str:
+    """Take the key out of pasted text that has quotes, a label or line breaks around it."""
+    if provider == "gemini" and (found := re.search(r"AIza[\w-]{35}|AQ\.[\w.-]+", pasted, re.A)):
+        return found.group()
+    return pasted.strip(" \t\r\n\"'`\u201c\u201d\u2018\u2019\ufeff\u200b")
+
 
 @dataclass
 class AIConfig:
@@ -112,22 +124,34 @@ def _with_images(messages: list[dict], provider: str) -> list[dict]:
     return ready
 
 
+def _reason(error: Exception) -> str:
+    """The service's own explanation. Google wraps it in a list, which the library leaves out of its message."""
+    try:
+        body = error.response.json()
+        body = body[0] if isinstance(body, list) else body
+        return str(body["error"]["message"])[:300]
+    except (AttributeError, LookupError, TypeError, ValueError):
+        return str(error)[:300]
+
+
 def _friendly(error: Exception) -> AIError:
-    log.warning("AI request failed: %s: %s", type(error).__name__, str(error)[:500])
-    status = getattr(error, "status_code", None)
-    if status in (401, 403) or "api key not valid" in str(error).lower():
-        return AIError("The AI service did not accept the API key. An administrator can fix this under Admin.")
-    if status == 404:
-        return AIError("The AI service does not know this model. An administrator can choose another under Admin.")
-    if status == 429:
-        return AIError("The AI service's usage limit has been reached. Please wait a minute and try again.")
-    if status and status >= 500:
-        return AIError("The AI service is having problems right now. Please try again shortly.")
-    if isinstance(error, (openai.APITimeoutError, anthropic.APITimeoutError)):
-        return AIError("The AI service took too long to answer. Please try again.")
-    if isinstance(error, (openai.APIConnectionError, anthropic.APIConnectionError)):
-        return AIError("The AI service could not be reached. Check the internet connection, or that Ollama is running.")
-    return AIError("The AI service could not answer this request. Please try again.")
+    status, reason = getattr(error, "status_code", None), _reason(error)
+    log.warning("AI request failed: %s %s: %s", type(error).__name__, status or "", reason)
+    if status in (401, 403) or (status == 400 and re.search(r"\b(api|auth) key\b", reason, re.I)):
+        message = "The AI service did not accept the API key. An administrator can fix this under Admin."
+    elif status == 404:
+        message = "The AI service does not know this model. An administrator can choose another under Admin."
+    elif status == 429:
+        message = "The AI service's usage limit has been reached. Please wait a minute and try again."
+    elif status and status >= 500:
+        message = "The AI service is having problems right now. Please try again shortly."
+    elif isinstance(error, (openai.APITimeoutError, anthropic.APITimeoutError)):
+        message = "The AI service took too long to answer. Please try again."
+    elif isinstance(error, (openai.APIConnectionError, anthropic.APIConnectionError)):
+        message = "The AI service could not be reached. Check the internet connection, or that Ollama is running."
+    else:
+        message = "The AI service could not answer this request. Please try again."
+    return AIError(message, status, reason)
 
 
 CLAUDE_WITH_FALLBACK = {"claude-opus-5-6", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-6", "claude-sonnet-5-5"}

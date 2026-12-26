@@ -23,7 +23,7 @@ class AISettings(BaseModel):
     provider: Literal["gemini", "openai", "anthropic", "ollama", "custom"]
     model: text(0, 120) = ""
     base_url: text(0, 300) = ""
-    api_key: text(0, 400) | None = None  # None keeps the saved key
+    api_key: text(0, 2000) | None = None  # None keeps the saved key
 
 
 class AppSettings(BaseModel):
@@ -42,7 +42,9 @@ def merged(db, data: AISettings) -> ai.AIConfig:
     if data.base_url and not data.base_url.startswith(("http://", "https://")):
         raise HTTPException(400, "The address must start with http:// or https://")
     base_url = data.base_url or info.base_url
-    key = data.api_key
+    key = data.api_key and ai.clean_key(data.provider, data.api_key)
+    if key and not (key.isascii() and key.isprintable() and " " not in key):
+        raise HTTPException(400, "This does not look like an API key. Copy only the key itself, with no other words.")
     if key is None:
         # A saved key is only ever sent to the service it was entered for.
         same = saved.provider == data.provider and saved.base_url == base_url
@@ -69,13 +71,21 @@ def get_ai(db: DB):
 
 @router.put("/ai")
 async def save_ai(data: AISettings, db: DB):
-    """Try the service first, and save only settings that work."""
+    """Try the service first, and do not save settings that it refuses."""
     config = merged(db, data)
     if not config.ready:
         raise HTTPException(400, "Please fill in the API key, model and address that this service needs.")
-    reply = await ai.complete(config, "Reply with one short sentence.", "Say hello to a student.")
-    if not reply.strip():
-        raise ai.AIError("The service answered, but with no text. Try another model.")
+    warning = ""
+    try:
+        reply = await ai.complete(config, "Reply with one short sentence.", "Say hello to a student.")
+        if not reply.strip():
+            raise ai.AIError("The service answered, but with no text. Try another model.")
+    except ai.AIError as error:
+        explained = f"{error} The service said: {error.detail}" if error.detail else str(error)
+        # A busy service or a used-up limit says nothing against the settings, so they are kept.
+        if error.status != 429 and (error.status or 0) < 500:
+            raise ai.AIError(explained) from error
+        reply, warning = "", explained
     values = {
         "ai_provider": config.provider,
         "ai_model": config.model,
@@ -85,7 +95,7 @@ async def save_ai(data: AISettings, db: DB):
     for key, value in values.items():
         set_setting(db, key, value)
     db.commit()
-    return {"reply": reply.strip()[:300]}
+    return {"reply": reply.strip()[:300], "warning": warning}
 
 
 @router.post("/ai/models")
