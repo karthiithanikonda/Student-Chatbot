@@ -49,6 +49,10 @@ calculate, search documents and look things up on Wikipedia.
 **Accuracy:** AI answers can be wrong. **Admin > Accuracy** asks the connected model 60 questions with known answers
 from ten subjects and shows how many were correct. The result depends on the model and covers only those questions.
 
+Measured on 26 December 2026 with a free Gemini key: 58 of 60 marked correct. Several Gemini models answered, because
+the newest one was overloaded. In the two others the explanation was right, but the last line answered the practice
+question that followed; the check now asks for no practice question.
+
 ## Database
 
 StudBot uses SQLite by default, in `data/studbot.db`. To back up, stop StudBot and copy the `data` folder. It also

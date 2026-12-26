@@ -114,7 +114,7 @@ def _openai_client(config: AIConfig, timeout: float = 120, retries: int = 2) -> 
     )
 
 
-BUSY_SECONDS = 120
+BUSY_SECONDS = 600
 _busy_until: dict[str, float] = {}
 
 
@@ -130,7 +130,8 @@ def _attempts(config: AIConfig, patience: float) -> Iterator[tuple[str, dict]]:
     start = time.monotonic()
     models.sort(key=lambda model: _busy_until.get(model, 0) > start)
     for model in models:
-        yield model, {"timeout": patience, "retries": 0}
+        # The last one gets more time, so that a hard question is answered even when all are slow.
+        yield model, {"timeout": max(patience, 90) if model == models[-1] and patience > 20 else patience, "retries": 0}
     for model in models:
         if time.monotonic() - start < patience:
             yield model, {"timeout": patience, "retries": 0}
@@ -144,7 +145,8 @@ def _try_next(config: AIConfig, model: str, error: Exception) -> bool:
     busy = timed_out or broken or status == 429 or (status or 0) >= 500
     if busy:
         log.warning("Model %s is busy (%s %s)", model, type(error).__name__, status or "")
-        _busy_until[model] = time.monotonic() + BUSY_SECONDS
+        # Free plans count requests per minute, so that limit passes sooner than an overload.
+        _busy_until[model] = time.monotonic() + (60 if status == 429 else BUSY_SECONDS)
     # A backup may be missing or refuse a request that another one accepts.
     return busy or (model != config.model and status in (400, 404))
 
@@ -221,7 +223,7 @@ async def stream(config: AIConfig, system: str, messages: list[dict]) -> AsyncIt
                         raise AIError("The AI service declined to answer this request.")
             return
         problem = None
-        for model, settings in _attempts(config, 45):
+        for model, settings in _attempts(config, 25):
             started = False
             try:
                 async with _openai_client(config, **settings) as client:

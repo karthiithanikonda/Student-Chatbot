@@ -73,7 +73,10 @@ QUESTIONS: list[tuple[str, str, list[str]]] = [
     ("Reasoning", "What is the smaller angle in degrees between the hands of a clock at 3:30?", ["75"]),
 ]  # fmt: skip
 
-INSTRUCTION = "\n\nEnd with one separate last line in exactly this form, with only the short answer: ANSWER: ..."
+INSTRUCTION = (
+    "\n\nDo not add a practice question. End with one separate last line in exactly this form, with only the short "
+    "answer to the question above: ANSWER: ..."
+)
 
 
 def final_answer(reply: str) -> str:
