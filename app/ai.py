@@ -1,0 +1,226 @@
+"""One interface to several AI services.
+
+Gemini, OpenAI, Ollama and other compatible services share the OpenAI protocol.
+Claude uses Anthropic's own library.
+"""
+
+import json
+import logging
+import os
+import re
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from typing import TypeVar
+
+import anthropic
+import openai
+from pydantic import BaseModel, ValidationError
+from sqlalchemy.orm import Session
+
+from .db import Setting
+from .security import decrypt
+
+log = logging.getLogger("studbot.ai")
+
+
+@dataclass(frozen=True)
+class Provider:
+    label: str
+    base_url: str
+    model: str
+    needs_key: bool
+    key_url: str
+    history_chars: int
+
+
+PROVIDERS = {
+    "gemini": Provider(
+        "Google Gemini",
+        "https://generativelanguage.googleapis.com/v1beta/openai/",
+        "gemini-3.8-flash",
+        True,
+        "https://aistudio.google.com/apikey",
+        60_000,
+    ),
+    "openai": Provider(
+        "OpenAI", "https://api.openai.com/v1", "gpt-5.6", True, "https://platform.openai.com/api-keys", 60_000
+    ),
+    "anthropic": Provider(
+        "Claude (Anthropic)", "", "claude-opus-5-6", True, "https://platform.claude.com/settings/keys", 60_000
+    ),
+    # A model on the same computer. Its default context is small, so less history is sent.
+    "ollama": Provider("Ollama (on this computer)", "http://127.0.0.1:11434/v1", "qwen3:4b", False, "", 8_000),
+    "custom": Provider("Other OpenAI-compatible service", "", "", False, "", 24_000),
+}
+
+
+class AIError(Exception):
+    """A problem with the AI service, with a message that is safe to show to students."""
+
+
+@dataclass
+class AIConfig:
+    provider: str
+    api_key: str
+    model: str
+    base_url: str
+
+    @property
+    def ready(self) -> bool:
+        info = PROVIDERS.get(self.provider)
+        if not info or not self.model or (info.needs_key and not self.api_key):
+            return False
+        return bool(self.base_url) or self.provider == "anthropic"
+
+    @property
+    def history_chars(self) -> int:
+        return PROVIDERS[self.provider].history_chars
+
+
+def load_config(db: Session) -> AIConfig:
+    """Settings saved on the admin page win over environment variables."""
+    saved = {row.key: row.value for row in db.query(Setting).filter(Setting.key.like("ai_%"))}
+    if saved.get("ai_provider"):
+        provider = saved["ai_provider"]
+        api_key, model, base_url = decrypt(saved.get("ai_key", "")), saved.get("ai_model"), saved.get("ai_base_url")
+    else:
+        provider = os.getenv("AI_PROVIDER", "").lower()
+        api_key, model, base_url = os.getenv("AI_API_KEY", ""), os.getenv("AI_MODEL"), os.getenv("AI_BASE_URL")
+    info = PROVIDERS.get(provider)
+    if not info:
+        return AIConfig("", "", "", "")
+    return AIConfig(provider, api_key, model or info.model, base_url or info.base_url)
+
+
+def _openai_client(config: AIConfig) -> openai.AsyncOpenAI:
+    return openai.AsyncOpenAI(api_key=config.api_key or "none", base_url=config.base_url, timeout=120, max_retries=2)
+
+
+def _with_images(messages: list[dict], provider: str) -> list[dict]:
+    """Write messages that carry a photo ("image": a data: address) in the form each service expects."""
+    ready = []
+    for message in messages:
+        if image := message.get("image"):
+            if provider == "anthropic":
+                kind, data = image.removeprefix("data:").split(";base64,")
+                part = {"type": "image", "source": {"type": "base64", "media_type": kind, "data": data}}
+            else:
+                part = {"type": "image_url", "image_url": {"url": image}}
+            ready.append({"role": message["role"], "content": [part, {"type": "text", "text": message["content"]}]})
+        else:
+            ready.append({"role": message["role"], "content": message["content"]})
+    return ready
+
+
+def _friendly(error: Exception) -> AIError:
+    log.warning("AI request failed: %s: %s", type(error).__name__, str(error)[:500])
+    status = getattr(error, "status_code", None)
+    if status in (401, 403) or "api key not valid" in str(error).lower():
+        return AIError("The AI service did not accept the API key. An administrator can fix this under Admin.")
+    if status == 404:
+        return AIError("The AI service does not know this model. An administrator can choose another under Admin.")
+    if status == 429:
+        return AIError("The AI service's usage limit has been reached. Please wait a minute and try again.")
+    if status and status >= 500:
+        return AIError("The AI service is having problems right now. Please try again shortly.")
+    if isinstance(error, (openai.APITimeoutError, anthropic.APITimeoutError)):
+        return AIError("The AI service took too long to answer. Please try again.")
+    if isinstance(error, (openai.APIConnectionError, anthropic.APIConnectionError)):
+        return AIError("The AI service could not be reached. Check the internet connection, or that Ollama is running.")
+    return AIError("The AI service could not answer this request. Please try again.")
+
+
+CLAUDE_WITH_FALLBACK = {"claude-opus-5-6", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-6", "claude-sonnet-5-5"}
+SERVICE_ERRORS = (openai.OpenAIError, anthropic.AnthropicError)
+
+
+async def stream(config: AIConfig, system: str, messages: list[dict]) -> AsyncIterator[str]:
+    """Yield the answer piece by piece."""
+    has_image = any(message.get("image") for message in messages)
+    messages = _with_images(messages, config.provider)
+    try:
+        if config.provider == "anthropic":
+            async with anthropic.AsyncAnthropic(api_key=config.api_key, timeout=120) as client:
+                # These models can hand a declined request to another model on Anthropic's side.
+                fallback = (
+                    {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}
+                    if config.model in CLAUDE_WITH_FALLBACK
+                    else {}
+                )
+                async with client.beta.messages.stream(
+                    model=config.model, max_tokens=16000, system=system, messages=messages, **fallback
+                ) as response:
+                    async for text in response.text_stream:
+                        yield text
+                    if (await response.get_final_message()).stop_reason == "refusal":
+                        raise AIError("The AI service declined to answer this request.")
+            return
+        async with _openai_client(config) as client:
+            response = await client.chat.completions.create(
+                model=config.model, messages=[{"role": "system", "content": system}, *messages], stream=True
+            )
+            async with response:
+                async for part in response:
+                    if part.choices and part.choices[0].delta.content:
+                        yield part.choices[0].delta.content
+    except SERVICE_ERRORS as error:
+        if has_image and getattr(error, "status_code", None) in (400, 415, 422) and "key" not in str(error).lower():
+            log.warning("Photo refused: %s", str(error)[:300])
+            raise AIError("This AI model could not read the photo. Try a clearer photo or another model.") from error
+        raise _friendly(error) from error
+
+
+async def complete(config: AIConfig, system: str, prompt: str, as_json: bool = False) -> str:
+    messages = [{"role": "user", "content": prompt}]
+    if config.provider == "anthropic":
+        return "".join([text async for text in stream(config, system, messages)])
+    try:
+        async with _openai_client(config) as client:
+            request = {"model": config.model, "messages": [{"role": "system", "content": system}, *messages]}
+            try:
+                extra = {"response_format": {"type": "json_object"}} if as_json else {}
+                response = await client.chat.completions.create(**request, **extra)
+            except openai.BadRequestError:
+                if not as_json:
+                    raise
+                # Some compatible services have no JSON mode; the prompt also asks for JSON.
+                response = await client.chat.completions.create(**request)
+        return (response.choices[0].message.content if response.choices else "") or ""
+    except SERVICE_ERRORS as error:
+        raise _friendly(error) from error
+
+
+Shape = TypeVar("Shape", bound=BaseModel)
+
+
+def parse_json(text: str, shape: type[Shape]) -> Shape:
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end < start:
+        raise ValueError("no JSON object in the answer")
+    # strict=False accepts raw line breaks inside strings, which models often produce.
+    return shape.model_validate(json.loads(text[start : end + 1], strict=False))
+
+
+async def generate(config: AIConfig, system: str, prompt: str, shape: type[Shape]) -> Shape:
+    """Ask for JSON and check it. A malformed answer is requested once more."""
+    problem = ""
+    for _ in range(2):
+        text = await complete(config, system, prompt + problem, as_json=True)
+        try:
+            return parse_json(text, shape)
+        except (ValueError, ValidationError) as error:
+            log.warning("AI returned unusable JSON: %s", str(error)[:300])
+            problem = "\n\nYour previous answer was not valid. Return only one JSON object in exactly the format above."
+    raise AIError("The AI returned an answer the app could not read. Please try again.")
+
+
+async def list_models(config: AIConfig) -> list[str]:
+    try:
+        if config.provider == "anthropic":
+            async with anthropic.AsyncAnthropic(api_key=config.api_key, timeout=20) as client:
+                return [model.id async for model in client.models.list()]
+        async with _openai_client(config) as client:
+            return sorted(model.id.removeprefix("models/") for model in (await client.models.list()).data)
+    except SERVICE_ERRORS as error:
+        raise _friendly(error) from error

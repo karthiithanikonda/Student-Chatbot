@@ -1,0 +1,13 @@
+anthropic==2.25.0
+cryptography==51.0.1
+email-validator==2.4.0
+fastapi==0.168.5
+httpx==0.29.0
+openai==3.76.1
+psycopg[binary]==3.3.11
+pypdf==7.4.2
+python-docx==1.2.0
+python-multipart==0.0.37
+sqlalchemy==2.1.10
+tzdata==2026.6
+uvicorn==0.58.0

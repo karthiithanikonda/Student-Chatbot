@@ -1,0 +1,26 @@
+# StudBot with PostgreSQL. Set a password first: DB_PASSWORD in a .env file next to this one.
+services:
+  web:
+    build: .
+    ports: ["127.0.0.1:8010:8010"]
+    environment:
+      DATABASE_URL: postgresql://studbot:${DB_PASSWORD:?Set DB_PASSWORD in .env}@db:5432/studbot
+      COOKIE_SECURE: ${COOKIE_SECURE:-0}
+    volumes: ["app-data:/data"]
+    depends_on:
+      db: { condition: service_healthy }
+    restart: unless-stopped
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: studbot
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+    volumes: ["db-data:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U studbot"]
+      interval: 3s
+      retries: 20
+    restart: unless-stopped
+volumes:
+  app-data:
+  db-data:
