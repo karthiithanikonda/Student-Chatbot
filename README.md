@@ -1,7 +1,11 @@
 # StudBot: AI study assistant
 
+[![Tests](https://github.com/karthiithanikonda/Student-Chatbot/actions/workflows/ci.yml/badge.svg)](https://github.com/karthiithanikonda/Student-Chatbot/actions)
+
 A web app where students ask questions on any subject and practise what they learn. It has a web interface, a Python
 backend, a database, user accounts and an administration page.
+
+![Overview: answers from your documents, quizzes, flashcards and a study planner](docs/overview.svg)
 
 ## What it does
 
