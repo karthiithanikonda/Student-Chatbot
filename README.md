@@ -37,7 +37,7 @@ Open **Admin > AI service**, choose a service, paste the key and press **Test an
 
 | Service | Key | Remarks |
 |---|---|---|
-| Google Gemini | [aistudio.google.com/apikey](https://aistudio.google.com/apikey) | Has a free tier with limits. Google may use free-tier content to improve its products |
+| Google Gemini | [aistudio.google.com/apikey](https://aistudio.google.com/apikey) | Has a free tier with limits. When the chosen model is busy, other Gemini models answer instead. Google may use free-tier content to improve its products |
 | OpenAI | [platform.openai.com](https://platform.openai.com/api-keys) | Paid |
 | Claude | [platform.claude.com](https://platform.claude.com/settings/keys) | Paid |
 | Ollama | None | Runs on your own computer; needs a good computer and a model download |

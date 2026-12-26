@@ -75,11 +75,15 @@ async def save_ai(data: AISettings, db: DB):
     config = merged(db, data)
     if not config.ready:
         raise HTTPException(400, "Please fill in the API key, model and address that this service needs.")
-    warning = ""
+    warning, used = "", []
     try:
-        reply = await ai.complete(config, "Reply with one short sentence.", "Say hello to a student.")
+        reply = await ai.complete(
+            config, "Reply with one short sentence.", "Say hello to a student.", patience=20, used=used
+        )
         if not reply.strip():
             raise ai.AIError("The service answered, but with no text. Try another model.")
+        if used[-1] != config.model:
+            warning = f"{config.model} is busy right now, so {used[-1]} answered."
     except ai.AIError as error:
         explained = f"{error} The service said: {error.detail}" if error.detail else str(error)
         # A busy service or a used-up limit says nothing against the settings, so they are kept.
@@ -119,13 +123,14 @@ async def check_accuracy(admin: Admin, config: AI):
     """Ask every test question the way a student's question is asked, and stream the progress as JSON lines."""
     system = assistant.build_system(admin, "tutor", [], local_now(admin))
     slots = asyncio.Semaphore(3)
+    used = []
 
     async def ask(question: str) -> str:
         prompt = assistant.with_material(question, [], assistant.calculate(question)) + accuracy.INSTRUCTION
         for wait in (20, 40, 0):  # free plans allow only a few requests a minute
             try:
                 async with slots:
-                    return await ai.complete(config, system, prompt)
+                    return await ai.complete(config, system, prompt, used=used)
             except ai.AIError:
                 if not wait:
                     raise
@@ -158,7 +163,7 @@ async def check_accuracy(admin: Admin, config: AI):
                 task.cancel()
         answered = [result for result in results if result]
         summary = {
-            "model": config.model,
+            "model": ", ".join(sorted(set(used))) or config.model,
             "at": iso(utcnow()),
             "answered": len(answered),
             "correct": sum(result["ok"] for result in answered),

@@ -147,7 +147,7 @@ function aiPanel(ai) {
       run(connect, async () => {
         try {
           const { reply, warning } = await api("/admin/ai", "PUT", values());
-          result.textContent = warning ? `Saved, but the test got no answer. ${warning}` : `Connected. The AI says: ${reply}`;
+          result.textContent = reply ? `Connected. ${warning} The AI says: ${reply}` : `Saved, but the test got no answer. ${warning}`;
           Object.assign(ai, { provider: provider.value, model: model.value, base_url: address.value, has_key: ai.has_key || Boolean(key.value), ready: true });
           key.value = "";
           key.placeholder = "Saved. Leave empty to keep it.";

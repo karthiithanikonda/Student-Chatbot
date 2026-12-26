@@ -370,7 +370,7 @@ def test_saving_a_key_explains_problems(admin, ai_url, monkeypatch):
     assert refused.status_code == 502 and "bad key" in refused.json()["detail"]
     assert not admin.get("/api/admin/ai").json()["ready"]
 
-    async def busy(*_args):
+    async def busy(*_args, **_options):
         raise ai.AIError("Busy.", 503, "overloaded")
 
     # A good key must not be lost because the service is busy at that moment.
@@ -378,6 +378,23 @@ def test_saving_a_key_explains_problems(admin, ai_url, monkeypatch):
     saved = admin.put("/api/admin/ai", json={**settings, "api_key": "k-secret"})
     assert saved.status_code == 200 and "overloaded" in saved.json()["warning"]
     assert admin.get("/api/admin/ai").json()["ready"]
+
+
+def test_a_busy_model_is_replaced_by_a_backup(admin, ai_url):
+    main, *backups = models = [ai.PROVIDERS["gemini"].model, *ai.PROVIDERS["gemini"].backups]
+    settings = {"provider": "gemini", "base_url": ai_url, "api_key": "k"}
+    fake_ai.behaviour["busy"] = models[:2]
+    saved = admin.put("/api/admin/ai", json=settings).json()
+    assert saved["reply"] and models[2] in saved["warning"]
+    # The busy models are left alone for a while, so the next student does not wait for them.
+    fake_ai.requests.clear()
+    assert ask(admin, "hello there")[-1]["type"] == "done"
+    assert [request["model"] for request in fake_ai.requests] == [models[2]]
+    # With every model busy, the key is still saved and the student is told what happened.
+    fake_ai.behaviour["busy"] = models
+    saved = admin.put("/api/admin/ai", json=settings).json()
+    assert not saved["reply"] and "high demand" in saved["warning"]
+    assert ask(admin, "hello again")[-1]["type"] == "error"
 
 
 def test_user_administration(admin, student):
@@ -394,7 +411,7 @@ def test_user_administration(admin, student):
 def test_accuracy_check_counts_only_what_is_right(admin, student, with_ai, monkeypatch):
     replies = {"derivative": "It is 23.\nANSWER: **23**", "larger root": "ANSWER: 3", "integral": "no final line"}
 
-    async def fake(_config, _system, prompt):
+    async def fake(_config, _system, prompt, **_options):
         for word, reply in replies.items():
             if word in prompt:
                 return reply

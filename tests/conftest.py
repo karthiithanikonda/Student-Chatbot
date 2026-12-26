@@ -18,7 +18,7 @@ for name in ("AI_PROVIDER", "AI_API_KEY", "AI_MODEL", "AI_BASE_URL", "SECRET_KEY
 import fake_ai  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app import security  # noqa: E402
+from app import ai, security  # noqa: E402
 from app.db import Base, engine  # noqa: E402
 from app.main import app  # noqa: E402
 
@@ -40,7 +40,8 @@ def clean():
     security.login_limiter.hits.clear()
     security.signup_limiter.hits.clear()
     fake_ai.requests.clear()
-    fake_ai.behaviour["broken_json"] = 0
+    fake_ai.behaviour.update(broken_json=0, busy=())
+    ai._busy_until.clear()
 
 
 def sign_up(name: str) -> TestClient:

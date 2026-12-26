@@ -8,11 +8,13 @@ import json
 import logging
 import os
 import re
+import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import TypeVar
 
 import anthropic
+import httpx
 import openai
 from pydantic import BaseModel, ValidationError
 from sqlalchemy.orm import Session
@@ -31,6 +33,7 @@ class Provider:
     needs_key: bool
     key_url: str
     history_chars: int
+    backups: tuple[str, ...] = ()  # models to ask when the chosen one is busy
 
 
 PROVIDERS = {
@@ -41,6 +44,7 @@ PROVIDERS = {
         True,
         "https://aistudio.google.com/apikey",
         60_000,
+        ("gemini-4-hydrogen", "gemini-3.6-flash", "gemini-3.5-flash-lite"),
     ),
     "openai": Provider(
         "OpenAI", "https://api.openai.com/v1", "gpt-5.6", True, "https://platform.openai.com/api-keys", 60_000
@@ -104,8 +108,36 @@ def load_config(db: Session) -> AIConfig:
     return AIConfig(provider, api_key, model or info.model, base_url or info.base_url)
 
 
-def _openai_client(config: AIConfig) -> openai.AsyncOpenAI:
-    return openai.AsyncOpenAI(api_key=config.api_key or "none", base_url=config.base_url, timeout=120, max_retries=2)
+def _openai_client(config: AIConfig, timeout: float = 120, retries: int = 2) -> openai.AsyncOpenAI:
+    return openai.AsyncOpenAI(
+        api_key=config.api_key or "none", base_url=config.base_url, timeout=timeout, max_retries=retries
+    )
+
+
+BUSY_SECONDS = 120
+_busy_until: dict[str, float] = {}
+
+
+def _attempts(config: AIConfig, patience: float) -> list[tuple[str, dict]]:
+    """The models to ask in order, each with its client settings. Models that were busy a moment ago are left out."""
+    models = list(dict.fromkeys((config.model, *PROVIDERS[config.provider].backups)))
+    if len(models) == 1:
+        return [(config.model, {})]
+    free = [model for model in models if _busy_until.get(model, 0) < time.monotonic()] or models
+    return [(model, {"timeout": patience, "retries": 0}) for model in free]
+
+
+def _try_next(config: AIConfig, model: str, error: Exception) -> bool:
+    """Whether another model could still answer after this error."""
+    status = getattr(error, "status_code", None)
+    timed_out = isinstance(error, (openai.APITimeoutError, httpx.TimeoutException))
+    broken = isinstance(error, openai.APIError) and not isinstance(error, openai.APIConnectionError) and status is None
+    busy = timed_out or broken or status == 429 or (status or 0) >= 500
+    if busy:
+        log.warning("Model %s is busy (%s %s)", model, type(error).__name__, status or "")
+        _busy_until[model] = time.monotonic() + BUSY_SECONDS
+    # A backup may be missing or refuse a request that another one accepts.
+    return busy or (model != config.model and status in (400, 404))
 
 
 def _with_images(messages: list[dict], provider: str) -> list[dict]:
@@ -145,9 +177,9 @@ def _friendly(error: Exception) -> AIError:
         message = "The AI service's usage limit has been reached. Please wait a minute and try again."
     elif status and status >= 500:
         message = "The AI service is having problems right now. Please try again shortly."
-    elif isinstance(error, (openai.APITimeoutError, anthropic.APITimeoutError)):
-        message = "The AI service took too long to answer. Please try again."
-    elif isinstance(error, (openai.APIConnectionError, anthropic.APIConnectionError)):
+    elif isinstance(error, (openai.APITimeoutError, anthropic.APITimeoutError, httpx.TimeoutException)):
+        message, status = "The AI service took too long to answer. Please try again.", 504
+    elif isinstance(error, (openai.APIConnectionError, anthropic.APIConnectionError, httpx.HTTPError)):
         message = "The AI service could not be reached. Check the internet connection, or that Ollama is running."
     else:
         message = "The AI service could not answer this request. Please try again."
@@ -155,7 +187,7 @@ def _friendly(error: Exception) -> AIError:
 
 
 CLAUDE_WITH_FALLBACK = {"claude-opus-5-6", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-6", "claude-sonnet-5-5"}
-SERVICE_ERRORS = (openai.OpenAIError, anthropic.AnthropicError)
+SERVICE_ERRORS = (openai.OpenAIError, anthropic.AnthropicError, httpx.HTTPError)
 
 
 async def stream(config: AIConfig, system: str, messages: list[dict]) -> AsyncIterator[str]:
@@ -179,14 +211,25 @@ async def stream(config: AIConfig, system: str, messages: list[dict]) -> AsyncIt
                     if (await response.get_final_message()).stop_reason == "refusal":
                         raise AIError("The AI service declined to answer this request.")
             return
-        async with _openai_client(config) as client:
-            response = await client.chat.completions.create(
-                model=config.model, messages=[{"role": "system", "content": system}, *messages], stream=True
-            )
-            async with response:
-                async for part in response:
-                    if part.choices and part.choices[0].delta.content:
-                        yield part.choices[0].delta.content
+        problem = None
+        for model, settings in _attempts(config, 45):
+            started = False
+            try:
+                async with _openai_client(config, **settings) as client:
+                    response = await client.chat.completions.create(
+                        model=model, messages=[{"role": "system", "content": system}, *messages], stream=True
+                    )
+                    async with response:
+                        async for part in response:
+                            if part.choices and part.choices[0].delta.content:
+                                started = True
+                                yield part.choices[0].delta.content
+                return
+            except SERVICE_ERRORS as error:
+                problem = problem or error
+                if started or not _try_next(config, model, error):
+                    raise
+        raise problem
     except SERVICE_ERRORS as error:
         if has_image and getattr(error, "status_code", None) in (400, 415, 422) and "key" not in str(error).lower():
             log.warning("Photo refused: %s", str(error)[:300])
@@ -194,24 +237,40 @@ async def stream(config: AIConfig, system: str, messages: list[dict]) -> AsyncIt
         raise _friendly(error) from error
 
 
-async def complete(config: AIConfig, system: str, prompt: str, as_json: bool = False) -> str:
+async def complete(
+    config: AIConfig,
+    system: str,
+    prompt: str,
+    as_json: bool = False,
+    patience: float = 60,
+    used: list[str] | None = None,
+) -> str:
+    """The whole answer at once. The name of the model that gave it is added to "used"."""
     messages = [{"role": "user", "content": prompt}]
+    used = [] if used is None else used
     if config.provider == "anthropic":
+        used.append(config.model)
         return "".join([text async for text in stream(config, system, messages)])
-    try:
-        async with _openai_client(config) as client:
-            request = {"model": config.model, "messages": [{"role": "system", "content": system}, *messages]}
-            try:
-                extra = {"response_format": {"type": "json_object"}} if as_json else {}
-                response = await client.chat.completions.create(**request, **extra)
-            except openai.BadRequestError:
-                if not as_json:
-                    raise
-                # Some compatible services have no JSON mode; the prompt also asks for JSON.
-                response = await client.chat.completions.create(**request)
-        return (response.choices[0].message.content if response.choices else "") or ""
-    except SERVICE_ERRORS as error:
-        raise _friendly(error) from error
+    problem = None
+    for model, settings in _attempts(config, patience):
+        try:
+            async with _openai_client(config, **settings) as client:
+                request = {"model": model, "messages": [{"role": "system", "content": system}, *messages]}
+                try:
+                    extra = {"response_format": {"type": "json_object"}} if as_json else {}
+                    response = await client.chat.completions.create(**request, **extra)
+                except openai.BadRequestError:
+                    if not as_json:
+                        raise
+                    # Some compatible services have no JSON mode; the prompt also asks for JSON.
+                    response = await client.chat.completions.create(**request)
+            used.append(model)
+            return (response.choices[0].message.content if response.choices else "") or ""
+        except SERVICE_ERRORS as error:
+            problem = problem or error
+            if not _try_next(config, model, error):
+                raise _friendly(error) from error
+    raise _friendly(problem) from problem
 
 
 Shape = TypeVar("Shape", bound=BaseModel)
