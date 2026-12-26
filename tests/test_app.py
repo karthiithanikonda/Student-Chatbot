@@ -446,4 +446,5 @@ def test_page_and_health():
     client = TestClient(app)
     page = client.get("/")
     assert "StudBot" in page.text and "script-src 'self'" in page.headers["content-security-policy"]
+    assert client.get("/static/js/main.js").headers["content-type"].startswith("text/javascript")
     assert client.get("/api/health").json()["status"] == "ok"

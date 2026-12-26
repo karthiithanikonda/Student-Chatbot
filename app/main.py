@@ -1,6 +1,7 @@
 """The web application."""
 
 import logging
+import mimetypes
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
@@ -19,6 +20,15 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 # The address of every outgoing request is noise in the log.
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpx2").setLevel(logging.WARNING)
+
+# Windows can have wrong file types in its registry, and browsers refuse scripts that are not sent as JavaScript.
+for suffix, kind in {
+    ".js": "text/javascript",
+    ".css": "text/css",
+    ".svg": "image/svg+xml",
+    ".woff2": "font/woff2",
+}.items():
+    mimetypes.add_type(kind, suffix)
 
 Base.metadata.create_all(engine)
 app = FastAPI(
